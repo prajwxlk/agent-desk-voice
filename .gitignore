@@ -5,6 +5,9 @@ vendor/native/
 node_modules/
 # Real work lives in its own repos
 projects/
+# npm run desk:demo: its own data folder and dummy projects
+data-demo/
+demo-projects/
 # Next.js
 desk/web/.next/
 desk/web/next-env.d.ts

@@ -480,7 +480,7 @@ describe("voice", () => {
 
   it("has six tools and short spoken instructions", () => {
     expect(VOICE_TOOLS.map((t) => t.name)).toEqual(["get_brief", "get_session", "answer_question", "answer_permission", "message_session", "start_session"]);
-    expect(VOICE_INSTRUCTIONS.split(/\s+/).length).toBeLessThanOrEqual(250);
+    expect(VOICE_INSTRUCTIONS.split(/\s+/).length).toBeLessThanOrEqual(275);
   });
 
   it("prices a response's usage, erring high when cached tokens are not split by kind", () => {

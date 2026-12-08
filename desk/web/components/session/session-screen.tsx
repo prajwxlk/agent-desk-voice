@@ -3,7 +3,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ChevronRight, FileText, LayoutGrid, Maximize2, Mic, Play, SquareTerminal, X } from "lucide-react";
+import { ChevronRight, FileText, LayoutGrid, Maximize2, Play, SquareTerminal, X } from "lucide-react";
 import type { ItemDTO, SessionPageDTO, ShotPairDTO } from "@server/types";
 import { api, useDeskMutation, useSession } from "@/lib/api";
 import { ago, placeLabel, plural, useNow } from "@/lib/format";
@@ -243,9 +243,6 @@ function Frame({ children, onContext }: { children: React.ReactNode; onContext: 
         <span aria-hidden="true" className="mb-2.5 size-6 rounded-md bg-[#171717]" />
         <Link href="/" aria-label="All sessions" className="flex size-9 items-center justify-center rounded-lg hover:bg-desk-pressed">
           <LayoutGrid className="size-[18px]" />
-        </Link>
-        <Link href="/voice" aria-label="Voice" className="flex size-9 items-center justify-center rounded-lg hover:bg-desk-pressed">
-          <Mic className="size-[18px]" />
         </Link>
         <button type="button" onClick={onContext} aria-label="Context notes" className="flex size-9 cursor-pointer items-center justify-center rounded-lg hover:bg-desk-pressed">
           <FileText className="size-[18px]" />

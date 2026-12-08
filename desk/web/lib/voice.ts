@@ -44,6 +44,8 @@ export interface VoiceUsageResponse {
 /** POST /api/voice/tool */
 export interface VoiceToolResponse {
   output: string;
+  /** The session the tool was about (Home highlights its card); null clears it; absent leaves it. */
+  focus?: string | null;
 }
 
 /** GET /api/voice/alert/:id?kind= */
@@ -58,9 +60,11 @@ export interface VoiceSnapshot {
   error?: string;
   /** What the person last said. */
   you?: string;
-  /** What the model last said. */
+  /** What the model last said, filled in as it is generated. */
   it?: string;
-  /** 0..1, for the ring. */
+  /** The session the conversation is about: the last tool's focus, or the session of the alert being said. */
+  focus?: string;
+  /** 0..1: the mic while listening, the voice while it speaks. */
   level: number;
   /** "Heard you → answering", ms, this conversation. */
   latencies: number[];
@@ -173,6 +177,8 @@ function rms(a: AnalyserNode, buf: Float32Array<ArrayBuffer>): number {
 interface RealtimeEvent {
   type: string;
   transcript?: string;
+  delta?: string;
+  item_id?: string;
   response_id?: string;
   call_id?: string;
   name?: string;
@@ -224,7 +230,10 @@ export class VoiceClient {
   private toolsInFlight = 0;
   /** response.done came for a response with tool calls; waiting for their outputs before response.create. */
   private followUps = 0;
-  private alerts: string[] = [];
+  private alerts: Array<{ sessionId: string; text: string }> = [];
+  /** Live transcripts: the item being transcribed, and its text so far. */
+  private youDraft = { item: "", text: "" };
+  private itDraft = { item: "", text: "" };
 
   // Latency.
   private lastMicSpeech = 0;
@@ -249,7 +258,7 @@ export class VoiceClient {
     const abort = new AbortController();
     this.abort = abort;
     this.muted = false;
-    this.set({ ...OFF, status: "connecting", error: undefined, you: undefined, it: undefined, p50: undefined });
+    this.set({ ...OFF, status: "connecting", error: undefined, you: undefined, it: undefined, focus: undefined, p50: undefined });
     this.stopAlerts = onDeskAlert((id, a) => this.onAlert(gen, id, a.kind, a.title));
     try {
       const session = await desk<VoiceSessionResponse>("/voice/session", { method: "POST", signal: abort.signal });
@@ -323,7 +332,7 @@ export class VoiceClient {
   end(): void {
     if (this.snap.status === "off") return;
     this.teardown();
-    this.set({ status: "off", level: 0, error: undefined });
+    this.set({ status: "off", level: 0, error: undefined, focus: undefined });
   }
 
   setMuted(muted: boolean): void {
@@ -347,7 +356,7 @@ export class VoiceClient {
 
   private fail(message: string): void {
     this.teardown();
-    this.set({ status: "error", error: message, level: 0 });
+    this.set({ status: "error", error: message, level: 0, focus: undefined });
   }
 
   private teardown(): void {
@@ -375,6 +384,8 @@ export class VoiceClient {
     this.toolCalls.clear();
     this.toolsInFlight = this.followUps = 0;
     this.alerts = [];
+    this.youDraft = { item: "", text: "" };
+    this.itDraft = { item: "", text: "" };
     this.turn = null;
     this.lastMicSpeech = this.speechStartedAt = 0;
     setVoiceLive(false);
@@ -439,8 +450,10 @@ export class VoiceClient {
       }
     }
 
-    // Fast attack, slow release; the floor keeps room noise off the ring.
-    const raw = Math.min(1, Math.max(0, (Math.sqrt(Math.max(mic, out)) - 0.05) * 2.4));
+    // While it speaks, the level is its voice (the mic only hears its echo, if anything); otherwise the mic.
+    // Fast attack, slow release; the floor keeps room noise off the orb.
+    const src = this.outputPlaying && !this.personSpeaking ? out : Math.max(mic, out);
+    const raw = Math.min(1, Math.max(0, (Math.sqrt(src) - 0.05) * 2.4));
     const level = Math.round(Math.max(raw, this.snap.level * 0.85) * 100) / 100;
     this.set({ level: level < 0.02 ? 0 : level });
   }
@@ -489,6 +502,9 @@ export class VoiceClient {
         this.turn = { stoppedAt: now, sawQuiet: false };
         this.awaitResponse();
         break;
+      case "conversation.item.input_audio_transcription.delta":
+        this.draft(this.youDraft, ev, "you");
+        break;
       case "conversation.item.input_audio_transcription.completed":
         if (typeof ev.transcript === "string" && ev.transcript.trim()) this.set({ you: ev.transcript.trim() });
         break;
@@ -497,6 +513,9 @@ export class VoiceClient {
         this.awaiting = false;
         clearTimeout(this.awaitTimer);
         if (this.snap.error) this.set({ error: undefined });
+        break;
+      case "response.output_audio_transcript.delta":
+        this.draft(this.itDraft, ev, "it");
         break;
       case "response.output_audio_transcript.done":
         if (typeof ev.transcript === "string" && ev.transcript.trim()) this.set({ it: ev.transcript.trim() });
@@ -528,6 +547,18 @@ export class VoiceClient {
     this.update();
   }
 
+  /** A transcript as it comes in, so the caption keeps up with the voice; the .done/.completed event replaces it. */
+  private draft(d: { item: string; text: string }, ev: RealtimeEvent, key: "you" | "it"): void {
+    if (typeof ev.delta !== "string") return;
+    const item = ev.item_id ?? "";
+    if (item !== d.item) {
+      d.item = item;
+      d.text = "";
+    }
+    d.text += ev.delta;
+    if (d.text.trim()) this.set({ [key]: d.text.trim() });
+  }
+
   /** Relay the model's call to the desk server, and its output back to the model. */
   private onToolCall(gen: number, ev: RealtimeEvent): void {
     const { call_id, name } = ev;
@@ -539,7 +570,10 @@ export class VoiceClient {
     this.toolsInFlight++;
     const sent = desk<VoiceToolResponse>("/voice/tool", { method: "POST", body: JSON.stringify({ name, args }) })
       .then(
-        (r) => r.output,
+        (r) => {
+          if (gen === this.gen && r.focus !== undefined) this.set({ focus: r.focus ?? undefined });
+          return r.output;
+        },
         (e: unknown) => `The desk could not run ${name}: ${e instanceof Error ? e.message : "it did not answer"}.`,
       )
       .then((output) => {
@@ -601,7 +635,7 @@ export class VoiceClient {
       )
       .then((text) => {
         if (gen !== this.gen || !text) return;
-        this.alerts.push(text);
+        this.alerts.push({ sessionId, text });
         this.flushAlerts();
       });
   }
@@ -610,8 +644,11 @@ export class VoiceClient {
   private flushAlerts(): void {
     if (!this.alerts.length || !this.open || this.dc?.readyState !== "open") return;
     if (this.personSpeaking || this.outputPlaying || this.responses.size || this.awaiting || this.toolsInFlight || this.followUps) return;
-    for (const text of this.alerts.splice(0))
+    const said = this.alerts.splice(0);
+    for (const { text } of said)
       this.send({ type: "conversation.item.create", item: { type: "message", role: "system", content: [{ type: "input_text", text: `Desk alert: ${text}` }] } });
+    // The card of the alert it is about to say (the first, if several came at once).
+    this.set({ focus: said[0]!.sessionId });
     // Alert turns are not measured.
     this.closeTurn();
     this.awaitResponse();

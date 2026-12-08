@@ -152,3 +152,170 @@
   scrollbar-width: thin;
   scrollbar-color: #d4d4d4 transparent;
 }
+
+/*
+ * Voice orb (components/voice/voice-orb.tsx). The colours cross-fade between
+ * states; the angles, scale, glow and level come from JS every frame.
+ */
+@property --orb-c1 {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #bae6fd;
+}
+@property --orb-c2 {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #93c5fd;
+}
+@property --orb-c3 {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #f0f9ff;
+}
+@property --orb-c4 {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #c7d2fe;
+}
+@property --orb-glow-c {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #93c5fd;
+}
+.voice-orb {
+  --orb-a1: 20deg;
+  --orb-a2: 140deg;
+  --orb-a3: 260deg;
+  --orb-scale: 1;
+  --orb-glow: 0.4;
+  --orb-lvl: 0;
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  transition:
+    --orb-c1 0.7s ease,
+    --orb-c2 0.7s ease,
+    --orb-c3 0.7s ease,
+    --orb-c4 0.7s ease,
+    --orb-glow-c 0.7s ease,
+    filter 0.7s ease;
+}
+.voice-orb[data-state="connecting"] {
+  --orb-c1: #bae6fd;
+  --orb-c2: #93c5fd;
+  --orb-c3: #f0f9ff;
+  --orb-c4: #c7d2fe;
+  --orb-glow-c: #93c5fd;
+  filter: saturate(0.85);
+}
+.voice-orb[data-state="listening"] {
+  --orb-c1: #22d3ee;
+  --orb-c2: #3b82f6;
+  --orb-c3: #e0f2fe;
+  --orb-c4: #2dd4bf;
+  --orb-glow-c: #38bdf8;
+}
+.voice-orb[data-state="thinking"] {
+  --orb-c1: #a5b4fc;
+  --orb-c2: #6366f1;
+  --orb-c3: #eef2ff;
+  --orb-c4: #c4b5fd;
+  --orb-glow-c: #818cf8;
+  filter: saturate(0.7) brightness(0.97);
+}
+.voice-orb[data-state="speaking"] {
+  --orb-c1: #22d3ee;
+  --orb-c2: #2563eb;
+  --orb-c3: #dbeafe;
+  --orb-c4: #8b5cf6;
+  --orb-glow-c: #3b82f6;
+  filter: saturate(1.15) brightness(1.05);
+}
+.voice-orb[data-state="muted"] {
+  --orb-c1: #e5e5e5;
+  --orb-c2: #b5b5b5;
+  --orb-c3: #fafafa;
+  --orb-c4: #d4d4d4;
+  --orb-glow-c: #a3a3a3;
+  filter: saturate(0);
+}
+.voice-orb::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  transform: scale(var(--orb-scale));
+  box-shadow: 0 14px 30px -12px var(--orb-glow-c);
+}
+.voice-orb-glow {
+  position: absolute;
+  inset: -40%;
+  border-radius: 9999px;
+  background: radial-gradient(closest-side, var(--orb-glow-c), transparent);
+  opacity: var(--orb-glow);
+  transform: scale(calc(0.82 + var(--orb-lvl) * 0.4));
+  filter: blur(12px);
+}
+.voice-orb-body {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  clip-path: circle(50%);
+  transform: scale(var(--orb-scale));
+  background: radial-gradient(circle at 50% 60%, var(--orb-c3), var(--orb-c2) 92%);
+  isolation: isolate;
+}
+button:hover > .voice-orb .voice-orb-body {
+  filter: brightness(1.05);
+}
+.voice-orb-swirl {
+  position: absolute;
+  inset: -22%;
+  background: conic-gradient(from var(--orb-a1), var(--orb-c1), var(--orb-c2), var(--orb-c4), var(--orb-c3), var(--orb-c1));
+  filter: blur(10px);
+  opacity: 0.8;
+}
+.voice-orb-blob {
+  position: absolute;
+  inset: -12%;
+  filter: blur(6px);
+}
+.voice-orb-b1 {
+  background: radial-gradient(ellipse 58% 40% at 30% 32%, var(--orb-c1), transparent 70%);
+  transform: rotate(var(--orb-a1));
+}
+.voice-orb-b2 {
+  background: radial-gradient(ellipse 50% 38% at 72% 64%, var(--orb-c4), transparent 70%);
+  transform: rotate(var(--orb-a2));
+}
+.voice-orb-b3 {
+  background: radial-gradient(ellipse 46% 30% at 42% 76%, var(--orb-c3), transparent 70%);
+  transform: rotate(var(--orb-a3));
+  mix-blend-mode: screen;
+}
+.voice-orb-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background:
+    radial-gradient(circle at 36% 26%, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0) 30%),
+    radial-gradient(circle at 66% 86%, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0) 38%);
+  box-shadow:
+    inset 0 -8px 20px rgba(15, 23, 42, 0.08),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+}
+
+/* The session card voice is talking about opens in place (components/home/home-screen.tsx). */
+.desk-expand {
+  display: grid;
+  transition: grid-template-rows 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .desk-expand {
+    transition: none;
+  }
+}

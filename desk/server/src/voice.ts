@@ -5,7 +5,7 @@
  */
 import express, { type NextFunction, type Request, type Response } from "express";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ActionError, type DeskActions } from "./actions.ts";
 import type { AlertWatcher } from "./alerts.ts";
 import type { EventHub } from "./events.ts";
@@ -47,11 +47,12 @@ export function voicePrices(model: string): VoicePrices {
 
 // ---------------------------------------------------------------- instructions and tools
 
-export const VOICE_INSTRUCTIONS = `You are the voice of Agent desk, a chief of staff for the person's Claude Code sessions. The person is busy and probably not looking at a screen.
+export const VOICE_INSTRUCTIONS = `You are the voice of Agent desk, a chief of staff for the person's Claude Code sessions. The person is busy: they listen more than they look.
 
 Say at most two short sentences per turn, and start with whatever needs the person.
 Name a session by a short version of its title, like "the pricing page". Never read ids, refs, file paths, URLs, code or Markdown aloud.
 Never guess what a session is doing. Call get_brief first, or get_session for one session, and speak only from what they return.
+get_session also highlights that session's card on the desk. To go through sessions one at a time, call get_session for each, needs-you first, and settle one before the next.
 For a decision, say the question, each option in a few words, and the recommended one, then ask which. Pass the choice to answer_question as the option's number, its title, or the person's own words.
 After an action, confirm in a few words, like "Sent." or "Done, it's carrying on." If a tool says something went wrong, or asks which session, tell the person in one sentence.
 Before start_session, say the task back in one line, then start it unless the person objects.
@@ -74,7 +75,7 @@ export const VOICE_TOOLS = [
   {
     type: "function",
     name: "get_session",
-    description: "One session in more detail: goal, progress, what it is doing now, the latest step, its changes, and its question or what blocks it.",
+    description: "One session in more detail: goal, progress, what it is doing now, the latest step, its changes, and its question or what blocks it. Also highlights and opens that session's card on the person's screen.",
     parameters: { type: "object", properties: { session: SESSION_ARG }, required: ["session"] },
   },
   {
@@ -470,7 +471,8 @@ const validMs = (v: unknown): v is number => typeof v === "number" && Number.isF
 // ---------------------------------------------------------------- spending limit
 
 export const DEFAULT_VOICE_BUDGET_USD = 20;
-export const USAGE_FILE = () => join(DATA_DIR, "voice-usage.jsonl");
+/** One running total per machine: demo mode points DESK_VOICE_USAGE_FILE at the normal desk's file. */
+export const USAGE_FILE = () => process.env.DESK_VOICE_USAGE_FILE?.trim() || join(DATA_DIR, "voice-usage.jsonl");
 
 /** USD the voice may spend in all, across conversations. DESK_VOICE_BUDGET_USD raises or lowers it. */
 export function voiceBudget(): number {
@@ -560,10 +562,14 @@ export function voiceRouter(deps: VoiceDeps) {
     return out;
   };
 
-  const tools: Record<VoiceToolName, (args: Record<string, unknown>) => Promise<string>> = {
+  /** A tool's spoken output, and the session card the screen should highlight (null clears it). */
+  type ToolOut = string | { output: string; focus: string | null };
+  const about = (id: string, output: string): ToolOut => ({ output, focus: id });
+
+  const tools: Record<VoiceToolName, (args: Record<string, unknown>) => Promise<ToolOut>> = {
     async get_brief() {
       const cards = await view.cards();
-      return voiceBrief(cards, await summariesFor(cards));
+      return { output: voiceBrief(cards, await summariesFor(cards)), focus: null };
     },
 
     async get_session(args) {
@@ -588,7 +594,7 @@ export function voiceRouter(deps: VoiceDeps) {
         const said = page.finished.summary ? firstSentence(page.finished.summary, 200) : "";
         lines.push(`Finished. ${said} ${c.prUrl ? clip(prLine(c), 60) + "." : ""}`.replace(/\s+/g, " ").trim());
       }
-      return lines.join("\n");
+      return about(c.id, lines.join("\n"));
     },
 
     async answer_question(args) {
@@ -597,11 +603,11 @@ export function voiceRouter(deps: VoiceDeps) {
       const c = found.card;
       const name = shortTitle(c.title);
       const q = c.question;
-      if (!q) return `${name} has no open question.${c.blocked?.kind === "permission" ? " It is waiting for permission instead." : ""}`;
+      if (!q) return about(c.id, `${name} has no open question.${c.blocked?.kind === "permission" ? " It is waiting for permission instead." : ""}`);
       const picked = pickAnswer(q, String(args.answer ?? ""));
-      if (picked.error !== undefined) return picked.error;
+      if (picked.error !== undefined) return about(c.id, picked.error);
       await act(c.id, () => actions.answer(c.id, { questionId: q.id, answer: picked.answer }));
-      return `Answered ${name}: ${clip(picked.answer, 80)}.`.replace(/\.\.$/, ".");
+      return about(c.id, `Answered ${name}: ${clip(picked.answer, 80)}.`.replace(/\.\.$/, "."));
     },
 
     async answer_permission(args) {
@@ -617,15 +623,15 @@ export function voiceRouter(deps: VoiceDeps) {
         .sort((a, b) => a.askedAt.localeCompare(b.askedAt));
       const target = pending.find((p) => p.id === c.blocked?.permission?.id) ?? pending[0];
       if (!target) {
-        if (c.blocked?.stranded) return `${name}'s prompt is held in Claude Code's own dialog. Answer it on the desk.`;
-        return `${name} has no permission prompt the desk can answer.`;
+        if (c.blocked?.stranded) return about(c.id, `${name}'s prompt is held in Claude Code's own dialog. Answer it on the desk.`);
+        return about(c.id, `${name} has no permission prompt the desk can answer.`);
       }
       const note = typeof args.note === "string" ? args.note : undefined;
       const ok = await act(c.id, async () => permissions.decide(target.id, { behavior: decision, message: note }));
-      if (!ok) return "That request was already answered or timed out.";
+      if (!ok) return about(c.id, "That request was already answered or timed out.");
       const rest = pending.length - 1;
       const more = rest > 0 ? ` It has ${rest} more prompt${rest === 1 ? "" : "s"} waiting.` : "";
-      return `${decision === "allow" ? "Allowed" : "Denied"} for ${name}.${more}`;
+      return about(c.id, `${decision === "allow" ? "Allowed" : "Denied"} for ${name}.${more}`);
     },
 
     async message_session(args) {
@@ -635,7 +641,7 @@ export function voiceRouter(deps: VoiceDeps) {
       if (!found.card) return found.ask;
       const c = found.card;
       const out = await act(c.id, () => actions.message(c.id, text));
-      return out.delivered ? `Sent to ${shortTitle(c.title)}.` : `Queued for ${shortTitle(c.title)}: it gets it when its current turn ends.`;
+      return about(c.id, out.delivered ? `Sent to ${shortTitle(c.title)}.` : `Queued for ${shortTitle(c.title)}: it gets it when its current turn ends.`);
     },
 
     async start_session(args) {
@@ -648,7 +654,7 @@ export function voiceRouter(deps: VoiceDeps) {
       const s = await actions.startSession({ task, projectId: p.id, place: "worktree" });
       hub.changed({ type: "sessions" });
       hub.changed({ type: "session", sessionId: s.id });
-      return `Started ${shortTitle(s.title)} in ${p.name}, in a new worktree.`;
+      return about(s.id, `Started ${shortTitle(s.title)} in ${p.name}, in a new worktree.`);
     },
   };
 
@@ -680,7 +686,7 @@ export function voiceRouter(deps: VoiceDeps) {
     if (!usage || typeof usage !== "object" || Array.isArray(usage)) return res.status(400).json({ error: "Send { model, usage }." });
     const name = String(model ?? "").slice(0, 80) || voiceConfig().model;
     const cost = usageCost(usage, voicePrices(name));
-    await mkdir(DATA_DIR, { recursive: true });
+    await mkdir(dirname(USAGE_FILE()), { recursive: true });
     await appendFile(USAGE_FILE(), JSON.stringify({ at: new Date().toISOString(), model: name, cost, usage }) + "\n");
     const [spent, budget] = [await voiceSpent(), voiceBudget()];
     res.json({ cost, spent, budget, over: spent >= budget, ...(spent >= budget ? { error: budgetText(spent, budget) } : {}) });
@@ -697,14 +703,14 @@ export function voiceRouter(deps: VoiceDeps) {
     if (!TOOL_NAMES.has(name)) return res.status(400).json({ error: `Unknown tool: ${clip(name, 40)}.` });
     if (args !== undefined && args !== null && (typeof args !== "object" || Array.isArray(args)))
       return res.status(400).json({ error: "args must be an object." });
-    let output: string;
+    let out: ToolOut;
     try {
-      output = await tools[name as VoiceToolName]((args ?? {}) as Record<string, unknown>);
+      out = await tools[name as VoiceToolName]((args ?? {}) as Record<string, unknown>);
     } catch (e: any) {
       if (!(e instanceof ActionError)) console.error("[voice]", name, e);
-      output = e instanceof ActionError ? e.message : `The desk could not do that: ${clip(e?.message ?? String(e), 160)}`;
+      out = e instanceof ActionError ? e.message : `The desk could not do that: ${clip(e?.message ?? String(e), 160)}`;
     }
-    res.json({ output });
+    res.json(typeof out === "string" ? { output: out } : out);
   }));
 
   r.get("/alert/:id", wrap(async (req, res) => {

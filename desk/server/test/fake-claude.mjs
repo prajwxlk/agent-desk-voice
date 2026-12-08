@@ -85,7 +85,7 @@ const args = process.argv.slice(2);
 // ---------------------------------------------------------------- CLI commands
 
 if (args[0] === "--version") {
-  console.log("2.1.332 (Claude Code) [fake]");
+  console.log(process.env.FAKE_CLAUDE_DEFAULT === "demo" ? "2.1.332 (Claude Code)" : "2.1.332 (Claude Code) [fake]");
   process.exit(0);
 }
 
@@ -207,7 +207,8 @@ if (args[0] === "plugin" || args[0] === "plugins") {
   process.exit(2);
 }
 if (args[0] === "auth") {
-  if (args[1] === "status") console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "fake@example.com", orgName: "Fake org", subscriptionType: "pro" }, null, 2));
+  const demo = process.env.FAKE_CLAUDE_DEFAULT === "demo";
+  if (args[1] === "status") console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: demo ? "dev@acme.example" : "fake@example.com", orgName: demo ? "Acme" : "Fake org", subscriptionType: "pro" }, null, 2));
   process.exit(0);
 }
 

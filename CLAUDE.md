@@ -5,7 +5,7 @@ Read `PLAN.md` first. It is the spec. `README.md` says how to run things. `docs/
 ## Layout
 
 - `desk/server` is the only process that talks to the Native engine and to the `claude` CLI. Node + TypeScript, run with `tsx`, no build step.
-- `desk/web` is the Next.js UI. It only talks to the desk server, through the `/api` rewrite. No file or CLI access from the web app. The one exception is voice mode (`/voice`): the browser streams audio to OpenAI Realtime with a short-lived key from `POST /api/voice/session`. The OpenAI key itself stays in the desk server. See `docs/voice.md`.
+- `desk/web` is the Next.js UI. It only talks to the desk server, through the `/api` rewrite. No file or CLI access from the web app. The one exception is voice mode (the Talk button on Home): the browser streams audio to OpenAI Realtime with a short-lived key from `POST /api/voice/session`. The OpenAI key itself stays in the desk server. See `docs/voice.md`.
 - `desk/server/src/voice.ts` is the voice API: it makes the short-lived key, builds the spoken brief, and runs the model's tool calls through the same actions the UI uses.
 - `desk/agent` holds what every desk-started session is launched with: `rules.md` (appended to the system prompt) and `settings.json` (hooks and permissions).
 - `desk/scripts` holds the `npm run desk*` scripts. Node only, no bash, so they run on macOS, Linux and Windows.

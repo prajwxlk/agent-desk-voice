@@ -298,4 +298,29 @@ describe.skipIf(!HAS_ENGINE)("desk-driven sessions, through session hosts and th
     expect(await api("/claude/plugins/available")).toEqual([expect.objectContaining({ pluginId: "hello@fake-market" })]);
     expect(Array.isArray(await api("/claude/skills"))).toBe(true);
   });
+
+  it("a [demo:name] tag plays that script from desk/demo (npm run desk:demo): plan, permission prompt, Allow, pull request", async () => {
+    process.env.DEMO_SPEED = "100"; // the host and the fake it runs read it when they start
+    try {
+      const id = await start("Run the database migration for order notes. [demo:migration]");
+      await until("the permission prompt", async () => (await card(id))?.blocked?.permission);
+      const c = (await card(id))!;
+      expect(c.stateLine).toBe("Permission: wants to run a shell command: npm run db:migrate");
+      expect(c.meta).toBe("1 of 3 tasks");
+      await post(`/permissions/${c.blocked!.permission!.id}`, { decision: "allow" });
+      await until("Ready to review", async () => (await card(id))?.column === "review");
+      const page = await sessionPage(id);
+      expect(page.goal?.sentence).toMatch(/^Orders can carry a note/);
+      expect(page.changes.map((x) => [x.title, x.status])).toEqual([
+        ["Write the order notes migration", "done"],
+        ["Run the migration", "done"],
+        ["Show the note on the order page", "done"],
+      ]);
+      expect(page.finished).toMatchObject({ prUrl: expect.stringMatching(/\/pull\/143$/), testsPass: true });
+      expect(page.finished!.summary).toMatch(/ran the migration on the local database/);
+      expect((await consoleOf(id)).some((e) => e.kind === "tool" && e.tool === "Bash" && /db:migrate/.test(e.text))).toBe(true);
+    } finally {
+      delete process.env.DEMO_SPEED;
+    }
+  });
 });

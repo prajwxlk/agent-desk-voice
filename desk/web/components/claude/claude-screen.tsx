@@ -8,7 +8,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { FileText, LayoutGrid, Mic, SquareTerminal } from "lucide-react";
+import { FileText, LayoutGrid, SquareTerminal } from "lucide-react";
 import { api, useSessions, type McpServer, type Plugin, type SkillEntry } from "@/lib/api";
 import { useDesk } from "@/components/desk-shell";
 import { FilledButton, OutlineButton } from "@/components/desk-ui";
@@ -434,9 +434,6 @@ export function ClaudeScreen() {
         <span aria-hidden="true" className="mb-2.5 size-6 rounded-md bg-[#171717]" />
         <Link href="/" aria-label="All sessions" className="flex size-9 items-center justify-center rounded-lg hover:bg-desk-pressed">
           <LayoutGrid className="size-[18px]" />
-        </Link>
-        <Link href="/voice" aria-label="Voice" className="flex size-9 items-center justify-center rounded-lg hover:bg-desk-pressed">
-          <Mic className="size-[18px]" />
         </Link>
         <button type="button" onClick={() => desk.openContext()} aria-label="Context notes" className="flex size-9 cursor-pointer items-center justify-center rounded-lg hover:bg-desk-pressed">
           <FileText className="size-[18px]" />

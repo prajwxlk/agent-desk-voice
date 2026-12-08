@@ -161,6 +161,19 @@ describe.skipIf(!HAS_ENGINE)("voice mode end to end", () => {
     expect((await raw("/voice/tool", { body: { name: "get_brief", args: "x" } })).status).toBe(400);
   });
 
+  it("tools name the card the screen should highlight: get_brief clears it, one-session tools set it", async () => {
+    const brief = await raw("/voice/tool", { body: { name: "get_brief", args: {} } });
+    expect(brief.body.focus).toBeNull();
+    const target = await byTitle("Switch the summariser to a cheaper model");
+    const one = await raw("/voice/tool", { body: { name: "get_session", args: { session: "summariser" } } });
+    expect(one.body.focus).toBe(target.id);
+    expect(one.body.output).toMatch(/^Switch the summariser/);
+    const unknown = await raw("/voice/tool", { body: { name: "get_session", args: { session: "zebra crossing" } } });
+    expect(unknown.body.focus).toBeUndefined();
+    const msg = await raw("/voice/tool", { body: { name: "message_session", args: { session: "summariser", text: "Run the bigger eval first." } } });
+    expect(msg.body.focus).toBe(target.id);
+  });
+
   it("POST /voice/session needs a key, then mints a client secret from OpenAI", async () => {
     delete process.env.OPENAI_API_KEY;
     const none = await raw("/voice/session", { body: {} });

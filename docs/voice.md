@@ -7,7 +7,7 @@ It is a layer over the desk's existing actions: nothing about how sessions run c
 ## How it fits
 
 ```text
-browser /voice ── WebRTC audio + "oai-events" data channel ──► OpenAI Realtime (gpt-realtime-2.1)
+browser (Home) ── WebRTC audio + "oai-events" data channel ──► OpenAI Realtime (gpt-realtime-2.1)
       │                                                          │ function calls
       │ POST /api/voice/session (short-lived key)                ▼
       │ POST /api/voice/tool  ◄── the page relays each call ── back as function_call_output
@@ -27,6 +27,7 @@ desk server (desk/server/src/voice.ts) ── DeskView / DeskActions / Permissio
 | `DESK_VOICE_MODEL` | `gpt-realtime-2.1` | `gpt-realtime-2.1-mini` costs about a third; use it while developing. |
 | `DESK_VOICE_VOICE` | `marin` | |
 | `DESK_VOICE_BUDGET_USD` | `20` | Spending limit in USD, across all conversations. |
+| `DESK_VOICE_USAGE_FILE` | `data/voice-usage.jsonl` | Where the running total is kept. Demo mode points it at the normal desk's file, so both share one limit. |
 | `DESK_OPENAI_BASE` | `https://api.openai.com/v1` | Tests point it at a fake. |
 
 Put them in `.env.local` at the top of the repo. The desk server loads it when it runs as the desk (not in tests). It is ignored by git.
@@ -73,7 +74,12 @@ Errors:
 
 ### `POST /api/voice/tool` `{ name, args }`
 
-Returns `200 { output: string }`. The page passes `output` unchanged as the function call's output.
+Returns `200 { output: string, focus?: string | null }`. The page passes `output` unchanged as the function call's output.
+
+`focus` tells Home which card to highlight and open:
+- A session id when the tool was about one session: `get_session`, `answer_question`, `answer_permission`, `message_session`, and `start_session` (the new session).
+- `null` for `get_brief`, which clears the highlight.
+- Absent when there is nothing to change, for example when no session matched.
 - If the action fails (no such session, no open question, desk refused), it still returns 200. The `output` says what went wrong in one plain sentence the model can repeat.
 - An unknown tool name or a malformed body returns 400.
 - After an action, like the other session actions: `alerts.quiet(id)`, `hub.changed({type:"session", sessionId})`, `hub.changed({type:"sessions"})`.
@@ -110,7 +116,7 @@ The server resolves it in this order: exact id, ref prefix, then the best word o
 | Tool | Arguments | Does |
 | --- | --- | --- |
 | `get_brief` | none | Every session not closed, grouped in this order: Needs you, Running, Ready to review. Each line has the short title, the project, and the state. Needs-you lines also have the question with numbered options and the recommended option, or what is blocking. Running lines have "Now: …" and progress. Review lines have the summary or PR line. Under about 1,500 characters. |
-| `get_session` | `session` | One session in more detail: goal, progress, now, latest, changes, question or blocked. |
+| `get_session` | `session` | One session in more detail: goal, progress, now, latest, changes, question or blocked. Its card is highlighted and opened on Home, so the model calls it for each session when going through them one at a time. |
 | `answer_question` | `session`, `answer` | Answers the session's open question. `answer` can be an option title, its number ("2"), or free text. Matching is case-insensitive on the title, and the number picks that option. |
 | `answer_permission` | `session`, `decision` (`allow` or `deny`), `note?` | Allows or denies the session's pending permission prompt through the PermissionBroker. |
 | `message_session` | `session`, `text` | `actions.message`: the desk delivers it now or when the turn ends. |
@@ -129,10 +135,20 @@ The brief is built by a pure function `voiceBrief(cards)`, and session matching 
 - Before `start_session`, say the task back in one line and start it unless the person objects. Before `answer_permission`, say what the command is.
 - A system message starting with `Desk alert:` is news from the desk. Tell the person in one sentence, and ask the question if there is one.
 
-## Web (`desk/web/app/voice/page.tsx`, `components/voice/voice-screen.tsx`, `lib/voice.ts`)
+## Web (Home: `components/voice/`, `lib/voice.ts`)
 
-- **Layout:** a "Voice" item with a mic icon in the sidebar, under Sessions. The page has one big round mic button in the middle, with a state ring that pulses with the level. Under it: the state word (Off, Listening, Thinking, Speaking), what you last said (small, grey), and what it last said (larger). A small footer shows "Heard you → answering: p50 X ms (n)" and "This conversation: $0.0X". Light theme, desk tokens.
-- **Controls:** "Start talking" connects, because the microphone needs a click. Space mutes and unmutes. Esc ends.
+Voice lives on Home only, so the person can watch the cards update while they talk. There is no separate page.
+
+- **Talk button:** "Talk" with a mic icon in the Home header, left of New session. It changes to "Connecting…", then "End" with a live dot. Esc ends, unless a dialog, menu or preview is open, or you are typing. Leaving Home ends the call. A failed start shows as a toast.
+- **Orb** (`voice-orb.tsx`): floats at the bottom centre of Home while live. Its flowing gradients follow the state and the audio level:
+  - listening: cyan and teal, swells with the mic;
+  - thinking: a slow lavender swirl;
+  - speaking: blue, cyan and violet, swells with the voice;
+  - muted: grey, with a mic-off icon;
+  - connecting: a gentle pulse.
+
+  A caption bubble above it shows what you said and what it said, and fades after a quiet spell. Its tooltip shows p50 latency, this conversation's cost, and "Spent $X of $Y". Click the orb (or press Space) to mute. With prefers-reduced-motion the orb stays still.
+- **Focus:** `VoiceSnapshot.focus` follows the `focus` in tool replies. The session an alert is about also takes focus. The focused card on Home gets a ring and a soft halo, scrolls into view, and opens in place: the question with its options and an answer box, or Goal, Now, Latest and Changes. Cards are matched by session id, so the highlight follows a card that changes column.
 - **Connect:**
   1. `POST /api/voice/session`.
   2. Create an `RTCPeerConnection`, add the mic track, and create the data channel `oai-events`.
@@ -152,7 +168,7 @@ The brief is built by a pure function `voiceBrief(cards)`, and session matching 
   - After `input_audio_buffer.speech_stopped`, the first time the remote level crosses the threshold gives `ms = now − last mic speech`.
   - `serverMs` = arrival of `output_audio_buffer.started` − arrival of `speech_stopped`.
   - `POST /api/voice/latency`. Turns started by alerts are not measured.
-- **Cost:** sum `response.done.response.usage` with the `prices` from the session response, and post each usage to `/api/voice/usage`. The footer shows "Spent $X of $Y" from the desk's reply, and the page hangs up when it says `over`. Uncached tokens = tokens − cached tokens (`cached_tokens_details.audio_tokens` / `.text_tokens`). Input transcription is billed separately and is not counted.
+- **Cost:** sum `response.done.response.usage` with the `prices` from the session response, and post each usage to `/api/voice/usage`. The orb tooltip shows "Spent $X of $Y" from the desk's reply, and the page hangs up when it says `over`. Uncached tokens = tokens − cached tokens (`cached_tokens_details.audio_tokens` / `.text_tokens`). Input transcription is billed separately and is not counted.
 - **Transcripts:**
   - What you said comes from `conversation.item.input_audio_transcription.completed`.
   - What it said comes from `response.output_audio_transcript.done`.
