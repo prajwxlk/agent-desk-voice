@@ -38,6 +38,22 @@ The session appears under Running with its live activity line, moves to Needs yo
 
 **Permission prompts.** Every prompt Claude Code would show in its dialog shows under Needs you with the dialog's choices: *Allow*, *Yes, and don't ask again for …*, *Edit command*, and *Deny* with a note on what to do instead. The desk holds a prompt for up to 24 hours. If Claude Code's own dialog holds it (the desk restarted while it waited, for example), the desk reads the waiting step from the transcript and still offers Allow and Deny: answering stops the session and resumes it with your answer.
 
+## Voice
+
+Talk to your sessions instead of reading the desk. Open **Voice** in the sidebar and click **Start talking**:
+
+- "What's going on?" gets a two-sentence update across every session.
+- When a session finishes or needs a decision, it tells you out loud; answer by voice and the answer goes to that session.
+- "Allow it", "tell the pricing one to keep monthly as default", "start a session in RankHive to fix the footer links".
+
+Space mutes, Esc ends. It needs an OpenAI key in the desk server's environment:
+
+```bash
+OPENAI_API_KEY=sk-... npm run desk
+```
+
+`DESK_VOICE_MODEL=gpt-realtime-2.1-mini` costs about a third of the default `gpt-realtime-2.1`. The page shows the running cost and the time from when you stop talking to when it starts answering. `docs/voice.md` has the design and API.
+
 ## Where things live
 
 ```text
@@ -102,6 +118,6 @@ Also useful while working on the desk:
 
 ## How it fits together
 
-The web app talks only to the desk server. The desk server is the only process that opens the database: it owns the Native engine (`mcp-stdio`, one writer per database file, enforced with a pid lock in `data/`), starts a session host per session (a small detached process that drives Claude Code through the Agent SDK and outlives desk restarts), runs `claude` subcommands for MCP servers, plugins and sign-in, serves the eight desk tools to sessions over MCP at a per-session address, and receives their hooks. Sessions never see Native's own tools. Anything that must outlive a session is a Native record; live state (the activity line, whether the CLI says a session is working) comes from Claude Code and is never stored.
+The web app talks only to the desk server, with one exception: in voice mode the browser streams audio to OpenAI directly, with a short-lived key the desk server makes (`docs/voice.md`). The desk server is the only process that opens the database: it owns the Native engine (`mcp-stdio`, one writer per database file, enforced with a pid lock in `data/`), starts a session host per session (a small detached process that drives Claude Code through the Agent SDK and outlives desk restarts), runs `claude` subcommands for MCP servers, plugins and sign-in, serves the eight desk tools to sessions over MCP at a per-session address, and receives their hooks. Sessions never see Native's own tools. Anything that must outlive a session is a Native record; live state (the activity line, whether the CLI says a session is working) comes from Claude Code and is never stored.
 
 The engine is AGPL-3.0-only and runs unmodified as a separate process. Get proper advice before distributing anything built on it.

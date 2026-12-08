@@ -21,6 +21,18 @@ import {
   workingNow,
 } from "../src/recall.ts";
 import type { ItemRow, SessionRow } from "../src/native/repo.ts";
+import {
+  VOICE_INSTRUCTIONS,
+  VOICE_TOOLS,
+  alertText,
+  latencyStats,
+  pickAnswer,
+  resolveProject,
+  resolveSession,
+  voiceBrief,
+  voicePrices,
+} from "../src/voice.ts";
+import type { QuestionDTO, SessionCardDTO } from "../src/types.ts";
 import { claimPath, findRepo, findWaitCycle, freeNow, handedAway, longestWait, realPath, refusalReason, type WaitEdge } from "../src/claims.ts";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -322,5 +334,150 @@ describe("wait cycles", () => {
     const edges = [w("A", "B", "03"), w("B", "C", "01"), w("C", "A", "02")];
     expect(longestWait(edges)).toBe(edges[1]);
     expect(longestWait([w("A", "B", "05"), w("B", "A", "05")]).waiter).toBe("A");
+  });
+});
+
+describe("voice", () => {
+  let n = 0;
+  const card = (title: string, over: Partial<SessionCardDTO> = {}): SessionCardDTO => {
+    n++;
+    const hex = n.toString(16).padStart(2, "0");
+    return {
+      id: `${hex}aa0000-0000-4000-8000-000000000000`,
+      ref: `${hex}aa000`,
+      title,
+      project: { id: "p", name: "RankHive" },
+      place: "worktree",
+      state: "working",
+      column: "running",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      stateSince: "2026-01-01T00:00:00Z",
+      stateLine: "Now: planning",
+      progress: { done: 1, total: 3 },
+      meta: "",
+      preview: { now: "", latest: "", changes: "", shots: { captured: 0, total: 0, pairs: [] }, suggestedCount: 0, notesCount: 0 },
+      ...over,
+    };
+  };
+  const question: QuestionDTO = {
+    id: "q1",
+    question: "Show annual prices by default?",
+    context: "",
+    askedAt: "2026-01-01T00:00:00Z",
+    options: [
+      { title: "Default to annual", consequence: "", recommended: true },
+      { title: "Keep monthly", consequence: "" },
+      { title: "Show me both first", consequence: "" },
+    ],
+  };
+  const pricing = card("Rebuild the pricing page", { state: "asking", column: "needs", question, stateLine: "Question: Show annual prices by default?" });
+  const bench = card("Re-run the benchmark with 3 runs per question", {
+    project: { id: "b", name: "native-benchmark" },
+    state: "blocked",
+    column: "needs",
+    blocked: { kind: "permission", text: "wants to run a shell command: npm run bench" },
+  });
+  const email = card("Fix the signup email on mobile", { stateLine: "Now: checking the layout at phone width", progress: { done: 3, total: 4 } });
+  const imp = card("Speed up keyword import", { state: "finished", column: "review", stateLine: "PR #214 · checks passed", prUrl: "https://github.com/x/y/pull/214" });
+
+  it("briefs Needs you first, then Running, then Ready to review, keeping the order in each group", () => {
+    const b = voiceBrief([imp, email, pricing, bench], { [imp.id]: "Import now streams the file in chunks. It also adds a bar." });
+    const at = (s: string) => b.indexOf(s);
+    expect(b.split("\n")[0]).toBe("2 need you, 1 running, 1 ready to review.");
+    expect(at("Needs you:")).toBeLessThan(at("Running:"));
+    expect(at("Running:")).toBeLessThan(at("Ready to review:"));
+    expect(at("Rebuild the pricing page")).toBeLessThan(at("Re-run the benchmark"));
+    expect(at("Re-run the benchmark")).toBeLessThan(at("Fix the signup email"));
+    expect(b).toContain("asking. Question: Show annual prices by default? Options: 1) Default to annual, 2) Keep monthly, 3) Show me both first. Recommended: 1) Default to annual.");
+    expect(b).toContain("waiting for permission. It wants to run a shell command: npm run bench.");
+    expect(b).toContain("Now: checking the layout at phone width. 3 of 4 tasks done.");
+    expect(b).toContain("Import now streams the file in chunks. PR 214, checks passed.");
+    expect(b).not.toMatch(/https?:|aa0000/);
+    expect(voiceBrief([])).toBe("There are no sessions on the desk.");
+  });
+
+  it("keeps the brief under 1,500 characters, dropping the last lines first", () => {
+    const long = "word ".repeat(80);
+    const many = [
+      ...Array.from({ length: 15 }, (_, i) => card(`Needs ${i} ${long}`, { state: "asking", column: "needs", question: { ...question, question: long } })),
+      ...Array.from({ length: 15 }, (_, i) => card(`Running ${i}`, { stateLine: `Now: ${long}` })),
+    ];
+    const b = voiceBrief(many);
+    expect(b.length).toBeLessThanOrEqual(1500);
+    expect(b).toMatch(/And \d+ more not listed\.$/);
+    expect(b).toContain("Needs 0 ");
+    expect(b).not.toContain("Running 14");
+    expect(b.split("\n").every((l) => l.length < 400)).toBe(true);
+  });
+
+  it("resolves a session by id, ref prefix, title and words, and asks on a tie or no match", () => {
+    const cards = [pricing, bench, email, imp];
+    expect(resolveSession(cards, bench.id).card).toBe(bench);
+    expect(resolveSession(cards, email.ref).card).toBe(email);
+    expect(resolveSession(cards, email.ref.slice(0, 4)).card).toBe(email);
+    expect(resolveSession(cards, "rebuild the PRICING page").card).toBe(pricing);
+    expect(resolveSession(cards, "the pricing one").card).toBe(pricing);
+    expect(resolveSession(cards, "benchmark").card).toBe(bench);
+    expect(resolveSession(cards, "the email").card).toBe(email);
+    const tie = resolveSession(cards, "rankhive");
+    expect(tie.card).toBeUndefined();
+    expect(tie.ask).toBe("More than one session matches \"rankhive\". Which one: Rebuild the pricing page, Fix the signup email on mobile or Speed up keyword import?");
+    const none = resolveSession(cards, "the database migration");
+    expect(none.ask).toMatch(/^No session matches "the database migration"\. Which one do you mean: .+\?$/);
+    expect(resolveSession(cards, "").ask).toMatch(/^Which session/);
+  });
+
+  it("matches projects by name and refuses to guess", () => {
+    const ps = [
+      { id: "1", name: "RankHive", source: "sample" },
+      { id: "2", name: "Portfolio site", source: "created" },
+      { id: "3", name: "Agent desk", source: "linked" },
+    ];
+    expect(resolveProject(ps, "rankhive").project?.id).toBe("1");
+    expect(resolveProject(ps, "the portfolio").project?.id).toBe("2");
+    expect(resolveProject(ps, "billing").ask).toBe('No project matches "billing". Which one: Portfolio site or Agent desk?');
+  });
+
+  it("maps an answer to an option by number or title, and passes anything else through", () => {
+    expect(pickAnswer(question, "2")).toEqual({ answer: "Keep monthly" });
+    expect(pickAnswer(question, "option 3")).toEqual({ answer: "Show me both first" });
+    expect(pickAnswer(question, "the first one")).toEqual({ answer: "Default to annual" });
+    expect(pickAnswer(question, "keep MONTHLY.")).toEqual({ answer: "Keep monthly" });
+    expect(pickAnswer(question, "Annual, but show a note")).toEqual({ answer: "Annual, but show a note" });
+    expect(pickAnswer(question, "7").error).toBe("There is no option 7: pick 1 to 3.");
+    expect(pickAnswer(question, " ").error).toBeDefined();
+    expect(pickAnswer({ ...question, multiSelect: true }, "1 and 3")).toEqual({ answer: "Default to annual, Show me both first" });
+    expect(pickAnswer({ options: [] }, "2")).toEqual({ answer: "2" });
+  });
+
+  it("prices the model per 1M tokens", () => {
+    expect(voicePrices("gpt-realtime-2.1")).toEqual({ audioIn: 32, cachedAudioIn: 0.4, audioOut: 64, textIn: 4, cachedTextIn: 0.4, textOut: 24 });
+    expect(voicePrices("gpt-realtime-2.1-mini")).toEqual({ audioIn: 10, cachedAudioIn: 0.3, audioOut: 20, textIn: 0.6, cachedTextIn: 0.06, textOut: 2.4 });
+    expect(voicePrices("something-else")).toEqual(voicePrices("gpt-realtime-2.1"));
+  });
+
+  it("says alerts in a sentence or two", () => {
+    expect(alertText(pricing, "needs")).toBe(
+      "Rebuild the pricing page asks: Show annual prices by default? Options: 1) Default to annual, 2) Keep monthly, 3) Show me both first. Recommended: 1) Default to annual.",
+    );
+    expect(alertText(bench, "needs")).toBe("Re-run the benchmark with 3 runs per question is waiting for permission. It wants to run a shell command: npm run bench.");
+    expect(alertText(imp, "done", "Import now streams the file in chunks. More.")).toBe("Speed up keyword import finished. Import now streams the file in chunks. PR 214, checks passed.");
+    expect(alertText({ ...pricing, state: "working", column: "running", question: undefined }, "needs")).toBe("Rebuild the pricing page is running now.");
+    expect(alertText(card("Stuck", { state: "idle", column: "needs", stateLine: "Stopped without reporting back. Send it a message or close it" }), "needs")).toBe(
+      "Stuck needs you. Stopped without reporting back. Send it a message or close it.",
+    );
+  });
+
+  it("computes latency percentiles", () => {
+    expect(latencyStats([])).toEqual({ count: 0, p50: 0, p95: 0, mean: 0 });
+    expect(latencyStats([900, 100, 500, 300, 700])).toEqual({ count: 5, p50: 500, p95: 900, mean: 500 });
+    const xs = Array.from({ length: 100 }, (_, i) => i + 1);
+    expect(latencyStats(xs)).toMatchObject({ p50: 50, p95: 95 });
+  });
+
+  it("has six tools and short spoken instructions", () => {
+    expect(VOICE_TOOLS.map((t) => t.name)).toEqual(["get_brief", "get_session", "answer_question", "answer_permission", "message_session", "start_session"]);
+    expect(VOICE_INSTRUCTIONS.split(/\s+/).length).toBeLessThanOrEqual(250);
   });
 });

@@ -193,6 +193,21 @@ export function useActivity(sessionId: string | undefined, initial: ActivityDTO 
   return latest;
 }
 
+/** Desk alerts (a session needs you, or finished), from the stream. Voice mode says them out loud. */
+type DeskAlert = { kind: "needs" | "done"; title: string };
+const alertListeners = new Set<(sessionId: string, alert: DeskAlert) => void>();
+
+export function onDeskAlert(fn: (sessionId: string, alert: DeskAlert) => void): () => void {
+  alertListeners.add(fn);
+  return () => void alertListeners.delete(fn);
+}
+
+/** While voice mode is live in this tab, alerts are spoken instead of beeped. */
+let voiceLive = false;
+export function setVoiceLive(on: boolean) {
+  voiceLive = on;
+}
+
 /** One EventSource for the whole app. */
 export function useDeskStream() {
   const qc = useQueryClient();
@@ -227,7 +242,8 @@ export function useDeskStream() {
           return;
         }
         if (ev.type === "alert" && ev.alert) {
-          void beep(ev.alert.kind);
+          if (ev.sessionId) for (const fn of alertListeners) fn(ev.sessionId, ev.alert);
+          if (!voiceLive) void beep(ev.alert.kind);
           return;
         }
         if (ev.type === "claude" && ev.message) {

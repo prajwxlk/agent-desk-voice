@@ -3,7 +3,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ArrowRight, FileText, LayoutGrid, Plus, Search, SquareTerminal } from "lucide-react";
+import { ArrowRight, FileText, LayoutGrid, Mic, Plus, Search, SquareTerminal } from "lucide-react";
 import type { SessionCardDTO } from "@server/types";
 import { api, useDeskMutation, useSessions } from "@/lib/api";
 import { ago, placeLabel, useNow } from "@/lib/format";
@@ -40,6 +40,10 @@ export function HomeScreen() {
           <Link href="/" aria-current="page" className="flex h-[34px] items-center gap-2 rounded-lg bg-desk-pressed px-2 text-sm font-medium">
             <LayoutGrid className="size-4" aria-hidden="true" />
             Sessions
+          </Link>
+          <Link href="/voice" className="flex h-[34px] items-center gap-2 rounded-lg px-2 text-sm font-medium hover:bg-desk-pressed">
+            <Mic className="size-4" aria-hidden="true" />
+            Voice
           </Link>
           <button type="button" onClick={() => desk.openContext()} className="flex h-[34px] cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-sm font-medium hover:bg-desk-pressed">
             <FileText className="size-4" aria-hidden="true" />

@@ -54,6 +54,7 @@
   --color-working-dot: #2563eb;
   --color-finished: #d1fae5;
   --color-finished-ink: #065f46;
+  --color-finished-dot: #059669;
   --color-error-ink: #b91c1c;
 
   --radius-sm: calc(var(--radius) * 0.6);
