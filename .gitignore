@@ -16,3 +16,6 @@ desk/web/next-env.d.ts
 *.db
 *.sqlite3
 desk/server/shape*
+# Local secrets, e.g. OPENAI_API_KEY for voice mode
+.env
+.env*.local

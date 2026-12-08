@@ -41,11 +41,18 @@ const cards = async () => (await raw("/sessions")).body.cards as SessionCardDTO[
 const byTitle = async (title: string) => (await cards()).find((c) => c.title === title)!;
 
 describe.skipIf(!HAS_ENGINE)("voice mode end to end", () => {
-  const saved = { key: process.env.OPENAI_API_KEY, base: process.env.DESK_OPENAI_BASE, model: process.env.DESK_VOICE_MODEL, voice: process.env.DESK_VOICE_VOICE };
+  const saved = {
+    key: process.env.OPENAI_API_KEY,
+    base: process.env.DESK_OPENAI_BASE,
+    model: process.env.DESK_VOICE_MODEL,
+    voice: process.env.DESK_VOICE_VOICE,
+    budget: process.env.DESK_VOICE_BUDGET_USD,
+  };
 
   beforeAll(async () => {
     delete process.env.DESK_VOICE_MODEL;
     delete process.env.DESK_VOICE_VOICE;
+    delete process.env.DESK_VOICE_BUDGET_USD;
     desk = await startDeskServer({ watch: false, shots: null });
     const seeded = await raw("/dev/seed", { body: {} });
     expect(seeded.body.created).toBe(true);
@@ -74,6 +81,7 @@ describe.skipIf(!HAS_ENGINE)("voice mode end to end", () => {
       ["DESK_OPENAI_BASE", saved.base],
       ["DESK_VOICE_MODEL", saved.model],
       ["DESK_VOICE_VOICE", saved.voice],
+      ["DESK_VOICE_BUDGET_USD", saved.budget],
     ] as const)
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -169,6 +177,8 @@ describe.skipIf(!HAS_ENGINE)("voice mode end to end", () => {
       model: "gpt-realtime-2.1",
       voice: "marin",
       prices: { audioIn: 32, cachedAudioIn: 0.4, audioOut: 64, textIn: 4, cachedTextIn: 0.4, textOut: 24 },
+      spent: 0,
+      budget: 20,
     });
     expect(JSON.stringify(ok.body)).not.toContain("sk-test-not-real");
     const req = heard.at(-1)!;
@@ -208,5 +218,39 @@ describe.skipIf(!HAS_ENGINE)("voice mode end to end", () => {
     expect(lines).toHaveLength(3);
     expect(lines[0]).toMatchObject({ ms: 400, serverMs: 200, model: "gpt-realtime-2.1" });
     expect(typeof lines[0].at).toBe("string");
+  });
+
+  it("usage: totals what voice spent and refuses a new conversation at the spending limit", async () => {
+    process.env.OPENAI_API_KEY = "sk-test-not-real";
+    process.env.DESK_OPENAI_BASE = openaiUrl;
+    delete process.env.DESK_VOICE_MODEL;
+    expect((await raw("/voice/usage")).body).toEqual({ spent: 0, budget: 20, over: false });
+
+    // 500×32 + 500×0.4 + 1000×4 + 1000×0.4 + 400×64 + 100×24 = 48,600 per 1M tokens: $0.0486.
+    const usage = {
+      input_token_details: { audio_tokens: 1000, text_tokens: 2000, cached_tokens_details: { audio_tokens: 500, text_tokens: 1000 } },
+      output_token_details: { audio_tokens: 400, text_tokens: 100 },
+    };
+    const one = await raw("/voice/usage", { body: { model: "gpt-realtime-2.1", usage } });
+    expect(one.status).toBe(200);
+    expect(one.body.cost).toBeCloseTo(0.0486, 6);
+    expect(one.body).toMatchObject({ budget: 20, over: false });
+    expect((await raw("/voice/usage", { body: { model: "x", usage: "lots" } })).status).toBe(400);
+
+    process.env.DESK_VOICE_BUDGET_USD = "0.05";
+    const two = await raw("/voice/usage", { body: { model: "gpt-realtime-2.1", usage } });
+    expect(two.body.spent).toBeCloseTo(0.0972, 6);
+    expect(two.body.over).toBe(true);
+    expect(two.body.error).toMatch(/^Voice has used \$0\.10 of its \$0\.05 limit\./);
+
+    const asked = heard.length;
+    const refused = await raw("/voice/session", { body: {} });
+    expect(refused.status).toBe(402);
+    expect(refused.body.error).toMatch(/^Voice has used \$0\.10 of its \$0\.05 limit\./);
+    expect(heard.length).toBe(asked);
+
+    process.env.DESK_VOICE_BUDGET_USD = "1";
+    expect((await raw("/voice/session", { body: {} })).status).toBe(200);
+    delete process.env.DESK_VOICE_BUDGET_USD;
   });
 });

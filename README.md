@@ -46,13 +46,16 @@ Talk to your sessions instead of reading the desk. Open **Voice** in the sidebar
 - When a session finishes or needs a decision, it tells you out loud; answer by voice and the answer goes to that session.
 - "Allow it", "tell the pricing one to keep monthly as default", "start a session in RankHive to fix the footer links".
 
-Space mutes, Esc ends. It needs an OpenAI key in the desk server's environment:
+Space mutes, Esc ends. It needs an OpenAI key. Put it in `.env.local` at the top of the repo (ignored by git; the desk server reads it when `npm run desk` starts it):
 
 ```bash
-OPENAI_API_KEY=sk-... npm run desk
+OPENAI_API_KEY=sk-...
+# optional
+DESK_VOICE_MODEL=gpt-realtime-2.1-mini
+DESK_VOICE_BUDGET_USD=20
 ```
 
-`DESK_VOICE_MODEL=gpt-realtime-2.1-mini` costs about a third of the default `gpt-realtime-2.1`. The page shows the running cost and the time from when you stop talking to when it starts answering. `docs/voice.md` has the design and API.
+`gpt-realtime-2.1-mini` costs about a third of the default `gpt-realtime-2.1`. Voice stops at a spending limit, $20 by default: the desk adds up the cost of every answer in `data/voice-usage.jsonl`, hangs up when the total reaches the limit, and refuses new conversations until you raise it. The page shows this conversation's cost, the total against the limit, and the time from when you stop talking to when it starts answering. `docs/voice.md` has the design and API.
 
 ## Where things live
 

@@ -467,6 +467,61 @@ export function latencyStats(values: number[]): { count: number; p50: number; p9
 
 const validMs = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0 && v < 60_000;
 
+// ---------------------------------------------------------------- spending limit
+
+export const DEFAULT_VOICE_BUDGET_USD = 20;
+export const USAGE_FILE = () => join(DATA_DIR, "voice-usage.jsonl");
+
+/** USD the voice may spend in all, across conversations. DESK_VOICE_BUDGET_USD raises or lowers it. */
+export function voiceBudget(): number {
+  const raw = process.env.DESK_VOICE_BUDGET_USD?.trim();
+  const v = raw ? Number(raw) : NaN;
+  return Number.isFinite(v) && v >= 0 ? v : DEFAULT_VOICE_BUDGET_USD;
+}
+
+/**
+ * USD for one response.done `usage`. Errs high: cached tokens count as cached only
+ * when the reply says which kind they were. Input transcription is billed apart
+ * by OpenAI (per minute) and is not in `usage`.
+ */
+export function usageCost(usage: unknown, p: VoicePrices): number {
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  const u = (usage ?? {}) as any;
+  const inD = u.input_token_details ?? {};
+  const outD = u.output_token_details ?? {};
+  const audioIn = n(inD.audio_tokens);
+  const textIn = n(inD.text_tokens);
+  const cachedAudio = Math.min(n(inD.cached_tokens_details?.audio_tokens), audioIn);
+  const cachedText = Math.min(n(inD.cached_tokens_details?.text_tokens), textIn);
+  const usd =
+    (audioIn - cachedAudio) * p.audioIn +
+    cachedAudio * p.cachedAudioIn +
+    (textIn - cachedText) * p.textIn +
+    cachedText * p.cachedTextIn +
+    n(outD.audio_tokens) * p.audioOut +
+    n(outD.text_tokens) * p.textOut;
+  return usd / 1e6;
+}
+
+/** USD recorded so far in data/voice-usage.jsonl. */
+export async function voiceSpent(): Promise<number> {
+  const text = await readFile(USAGE_FILE(), "utf8").catch(() => "");
+  let sum = 0;
+  for (const l of text.split("\n")) {
+    if (!l.trim()) continue;
+    try {
+      const c = JSON.parse(l).cost;
+      if (typeof c === "number" && Number.isFinite(c) && c > 0) sum += c;
+    } catch {
+      // A torn line from a crash: skip it.
+    }
+  }
+  return sum;
+}
+
+export const budgetText = (spent: number, budget: number) =>
+  `Voice has used $${spent.toFixed(2)} of its $${budget.toFixed(2)} limit. Raise DESK_VOICE_BUDGET_USD in .env.local and restart the desk to keep going.`;
+
 // ---------------------------------------------------------------- router
 
 export interface VoiceDeps {
@@ -600,6 +655,8 @@ export function voiceRouter(deps: VoiceDeps) {
   r.post("/session", wrap(async (_req, res) => {
     const cfg = voiceConfig();
     if (!cfg.key) return res.status(503).json({ error: "Voice needs an OpenAI key: set OPENAI_API_KEY and restart the desk." });
+    const [spent, budget] = [await voiceSpent(), voiceBudget()];
+    if (spent >= budget) return res.status(402).json({ error: budgetText(spent, budget), spent, budget });
     let reply: globalThis.Response;
     try {
       reply = await fetch(`${cfg.base}/realtime/client_secrets`, {
@@ -614,7 +671,24 @@ export function voiceRouter(deps: VoiceDeps) {
     const body: any = await reply.json().catch(() => null);
     if (!reply.ok) return res.status(502).json({ error: body?.error?.message || `OpenAI answered ${reply.status}.` });
     if (typeof body?.value !== "string") return res.status(502).json({ error: "OpenAI returned no client secret." });
-    res.json({ value: body.value, expiresAt: body.expires_at, model: cfg.model, voice: cfg.voice, prices: voicePrices(cfg.model) });
+    res.json({ value: body.value, expiresAt: body.expires_at, model: cfg.model, voice: cfg.voice, prices: voicePrices(cfg.model), spent, budget });
+  }));
+
+  // The page reports each response's usage; the desk keeps the total and says when the limit is reached.
+  r.post("/usage", wrap(async (req, res) => {
+    const { model, usage } = req.body ?? {};
+    if (!usage || typeof usage !== "object" || Array.isArray(usage)) return res.status(400).json({ error: "Send { model, usage }." });
+    const name = String(model ?? "").slice(0, 80) || voiceConfig().model;
+    const cost = usageCost(usage, voicePrices(name));
+    await mkdir(DATA_DIR, { recursive: true });
+    await appendFile(USAGE_FILE(), JSON.stringify({ at: new Date().toISOString(), model: name, cost, usage }) + "\n");
+    const [spent, budget] = [await voiceSpent(), voiceBudget()];
+    res.json({ cost, spent, budget, over: spent >= budget, ...(spent >= budget ? { error: budgetText(spent, budget) } : {}) });
+  }));
+
+  r.get("/usage", wrap(async (_req, res) => {
+    const [spent, budget] = [await voiceSpent(), voiceBudget()];
+    res.json({ spent, budget, over: spent >= budget });
   }));
 
   r.post("/tool", wrap(async (req, res) => {

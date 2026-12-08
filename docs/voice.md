@@ -26,7 +26,10 @@ desk server (desk/server/src/voice.ts) ── DeskView / DeskActions / Permissio
 | `OPENAI_API_KEY` | none | Required for voice. Never logged or sent to the browser. |
 | `DESK_VOICE_MODEL` | `gpt-realtime-2.1` | `gpt-realtime-2.1-mini` costs about a third; use it while developing. |
 | `DESK_VOICE_VOICE` | `marin` | |
+| `DESK_VOICE_BUDGET_USD` | `20` | Spending limit in USD, across all conversations. |
 | `DESK_OPENAI_BASE` | `https://api.openai.com/v1` | Tests point it at a fake. |
+
+Put them in `.env.local` at the top of the repo. The desk server loads it when it runs as the desk (not in tests). It is ignored by git.
 
 ## Server API (`desk/server/src/voice.ts`, mounted at `/api/voice`, behind `localOnly`)
 
@@ -61,8 +64,11 @@ Returns `200 { value, expiresAt, model, voice, prices }`:
   - `gpt-realtime-2.1-mini`: 10, 0.30, 20, 0.60, 0.06, 2.40
   - any other model: the `gpt-realtime-2.1` prices.
 
+It also returns `spent` and `budget` (USD).
+
 Errors:
 - No key: `503 { error: "Voice needs an OpenAI key: set OPENAI_API_KEY and restart the desk." }`.
+- Spending limit reached: `402 { error: "Voice has used $X of its $Y limit. …", spent, budget }`, without calling OpenAI.
 - OpenAI refuses: `502 { error: <OpenAI's error.message, or the status> }`.
 
 ### `POST /api/voice/tool` `{ name, args }`
@@ -78,6 +84,13 @@ Returns `{ text }`: one or two sentences for the model to say.
 - `needs` with a question: the session's short title, the question, the options, and the recommended option.
 - `needs` with a permission prompt: what it wants to run.
 - `done`: the title and its summary or PR line.
+
+### `POST /api/voice/usage` `{ model, usage }` / `GET /api/voice/usage`
+
+The page posts each `response.done` usage. The desk prices it with `voicePrices(model)` and appends `{at, model, cost, usage}` to `data/voice-usage.jsonl`. It counts cached tokens as cached only when `cached_tokens_details` says which kind they are, so the estimate errs high. Input transcription is billed apart by OpenAI and is not counted.
+
+- `POST` returns `{ cost, spent, budget, over }`, plus `error` when `over`. The page hangs up with that error when `over` is true.
+- `GET` returns `{ spent, budget, over }`.
 
 ### `POST /api/voice/latency` `{ ms, serverMs?, model }` / `GET /api/voice/latency`
 
@@ -139,7 +152,7 @@ The brief is built by a pure function `voiceBrief(cards)`, and session matching 
   - After `input_audio_buffer.speech_stopped`, the first time the remote level crosses the threshold gives `ms = now − last mic speech`.
   - `serverMs` = arrival of `output_audio_buffer.started` − arrival of `speech_stopped`.
   - `POST /api/voice/latency`. Turns started by alerts are not measured.
-- **Cost:** sum `response.done.response.usage` with the `prices` from the session response. Uncached tokens = tokens − cached tokens (`cached_tokens_details.audio_tokens` / `.text_tokens`). Input transcription is billed separately and is not counted.
+- **Cost:** sum `response.done.response.usage` with the `prices` from the session response, and post each usage to `/api/voice/usage`. The footer shows "Spent $X of $Y" from the desk's reply, and the page hangs up when it says `over`. Uncached tokens = tokens − cached tokens (`cached_tokens_details.audio_tokens` / `.text_tokens`). Input transcription is billed separately and is not counted.
 - **Transcripts:**
   - What you said comes from `conversation.item.input_audio_transcription.completed`.
   - What it said comes from `response.output_audio_transcript.done`.

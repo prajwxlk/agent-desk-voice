@@ -27,6 +27,18 @@ export interface VoiceSessionResponse {
   model: string;
   voice: string;
   prices: VoicePrices;
+  /** USD voice has spent so far, and the limit (DESK_VOICE_BUDGET_USD, default 20). */
+  spent?: number;
+  budget?: number;
+}
+
+/** POST /api/voice/usage */
+export interface VoiceUsageResponse {
+  cost: number;
+  spent: number;
+  budget: number;
+  over: boolean;
+  error?: string;
 }
 
 /** POST /api/voice/tool */
@@ -55,6 +67,9 @@ export interface VoiceSnapshot {
   p50?: number;
   /** USD, this conversation. */
   cost: number;
+  /** USD spent by voice in all, and its limit, as the desk server counts them. */
+  spent?: number;
+  budget?: number;
   model?: string;
 }
 
@@ -240,7 +255,7 @@ export class VoiceClient {
       const session = await desk<VoiceSessionResponse>("/voice/session", { method: "POST", signal: abort.signal });
       if (gen !== this.gen) return;
       this.session = session;
-      this.set({ model: session.model });
+      this.set({ model: session.model, spent: session.spent, budget: session.budget });
 
       if (!navigator.mediaDevices?.getUserMedia) throw new Error("This page cannot use the microphone. Open the desk at http://127.0.0.1 or localhost.");
       const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -545,6 +560,7 @@ export class VoiceClient {
     const id = r.id ?? "";
     this.responses.delete(id);
     if (this.session) this.set({ cost: this.snap.cost + usageCost(r.usage, this.session.prices) });
+    if (this.session && r.usage) void this.reportUsage(gen, r.usage);
     if (r.status === "failed") this.set({ error: r.status_details?.error?.message ?? "OpenAI could not answer that." });
     const calls = this.toolCalls.get(id);
     if (!calls) return this.update();
@@ -561,6 +577,18 @@ export class VoiceClient {
       this.send({ type: "response.create" });
     }
     this.update();
+  }
+
+  /** The desk server keeps the running total and hangs up at the spending limit. */
+  private async reportUsage(gen: number, usage: RealtimeUsage): Promise<void> {
+    try {
+      const u = await desk<VoiceUsageResponse>("/voice/usage", { method: "POST", body: JSON.stringify({ model: this.session?.model, usage }) });
+      if (gen !== this.gen) return;
+      this.set({ spent: u.spent, budget: u.budget });
+      if (u.over) this.fail(u.error ?? "Voice reached its spending limit.");
+    } catch {
+      // A missed report only leaves the desk's total one response short.
+    }
   }
 
   // ------------------------------------------------------------ desk alerts

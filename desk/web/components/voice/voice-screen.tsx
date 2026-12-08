@@ -175,6 +175,11 @@ export function VoiceScreen() {
               Heard you → answering: {v.p50 !== undefined ? `p50 ${v.p50} ms (${v.latencies.length})` : "not measured yet"}
             </span>
             <span>This conversation: {money(v.cost)}</span>
+            {v.budget !== undefined && v.spent !== undefined && (
+              <span>
+                Spent {money(v.spent)} of {money(v.budget)}
+              </span>
+            )}
             <span className="font-mono text-[11px]">{v.model}</span>
           </footer>
         )}

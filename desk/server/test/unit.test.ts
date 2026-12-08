@@ -29,7 +29,9 @@ import {
   pickAnswer,
   resolveProject,
   resolveSession,
+  usageCost,
   voiceBrief,
+  voiceBudget,
   voicePrices,
 } from "../src/voice.ts";
 import type { QuestionDTO, SessionCardDTO } from "../src/types.ts";
@@ -479,5 +481,31 @@ describe("voice", () => {
   it("has six tools and short spoken instructions", () => {
     expect(VOICE_TOOLS.map((t) => t.name)).toEqual(["get_brief", "get_session", "answer_question", "answer_permission", "message_session", "start_session"]);
     expect(VOICE_INSTRUCTIONS.split(/\s+/).length).toBeLessThanOrEqual(250);
+  });
+
+  it("prices a response's usage, erring high when cached tokens are not split by kind", () => {
+    const p = voicePrices("gpt-realtime-2.1");
+    expect(usageCost(undefined, p)).toBe(0);
+    expect(usageCost({ output_token_details: { audio_tokens: 1_000_000 } }, p)).toBe(64);
+    const split = { input_token_details: { audio_tokens: 1000, text_tokens: 0, cached_tokens_details: { audio_tokens: 1000 } } };
+    expect(usageCost(split, p)).toBeCloseTo(0.0004, 9);
+    const unsplit = { input_token_details: { audio_tokens: 1000, text_tokens: 0, cached_tokens: 1000 } };
+    expect(usageCost(unsplit, p)).toBeCloseTo(0.032, 9);
+    expect(usageCost({ input_token_details: { audio_tokens: -5, text_tokens: "x" } }, p)).toBe(0);
+  });
+
+  it("reads the spending limit from DESK_VOICE_BUDGET_USD, $20 by default", () => {
+    const saved = process.env.DESK_VOICE_BUDGET_USD;
+    try {
+      delete process.env.DESK_VOICE_BUDGET_USD;
+      expect(voiceBudget()).toBe(20);
+      process.env.DESK_VOICE_BUDGET_USD = "7.5";
+      expect(voiceBudget()).toBe(7.5);
+      process.env.DESK_VOICE_BUDGET_USD = "lots";
+      expect(voiceBudget()).toBe(20);
+    } finally {
+      if (saved === undefined) delete process.env.DESK_VOICE_BUDGET_USD;
+      else process.env.DESK_VOICE_BUDGET_USD = saved;
+    }
   });
 });

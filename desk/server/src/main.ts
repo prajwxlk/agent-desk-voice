@@ -3,6 +3,8 @@
  * Claude Code, and serves the UI. Binds to 127.0.0.1 only.
  */
 import express from "express";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { DeskActions } from "./actions.ts";
 import { FileClaims } from "./claims.ts";
 import { backup } from "./backup.ts";
@@ -15,7 +17,7 @@ import { hooksRouter } from "./hooks.ts";
 import { acquireLock, LockError } from "./lock.ts";
 import { DeskTools, mcpRouter } from "./mcp.ts";
 import { DeskRepo, type SessionRow } from "./native/repo.ts";
-import { DB_PATH, PID_FILE, SERVER_HOST, SERVER_PORT, engineBinary, enginePin } from "./paths.ts";
+import { DB_PATH, PID_FILE, ROOT, SERVER_HOST, SERVER_PORT, engineBinary, enginePin } from "./paths.ts";
 import { PermissionBroker } from "./permissions.ts";
 import { PlaywrightShots, type ShotService } from "./shots.ts";
 import { DeskView, LiveStore } from "./state.ts";
@@ -171,6 +173,10 @@ export async function startDeskServer(opts: DeskServerOptions = {}) {
 const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/").split("/").pop()!);
 // One failed background task must not take the desk down: log it instead of exiting.
 process.on("unhandledRejection", (e: any) => log(`unhandled: ${e?.stack ?? e}`));
+
+// Local secrets such as OPENAI_API_KEY for voice mode. Only when run as the desk, never in tests.
+// Read before the server starts; voice settings are read per request, so they apply as written.
+if (isMain && existsSync(join(ROOT, ".env.local"))) process.loadEnvFile(join(ROOT, ".env.local"));
 
 if (isMain && !process.env.DESK_NO_AUTOSTART) {
   startDeskServer()
