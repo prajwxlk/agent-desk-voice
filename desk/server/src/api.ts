@@ -19,6 +19,7 @@ import type { ConsoleEvent } from "./types.ts";
 import type { ClaudeCli } from "./claude.ts";
 import type { AlertWatcher } from "./alerts.ts";
 import { workspaceRouter } from "./workspace.ts";
+import { voiceRouter } from "./voice.ts";
 
 const wrap =
   (fn: (req: Request, res: Response) => Promise<unknown>) =>
@@ -297,6 +298,9 @@ export function apiRouter(deps: {
         },
       }),
     );
+
+  // ---------------------------------------------------------------- voice mode (docs/voice.md)
+  r.use("/voice", voiceRouter({ repo, view, actions, hub, permissions: deps.permissions, alerts: deps.alerts }));
 
   // ---------------------------------------------------------------- stream, backup and dev
   r.get("/stream", (_req, res) => hub.attach(res));

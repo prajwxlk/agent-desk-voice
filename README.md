@@ -38,6 +38,40 @@ The session appears under Running with its live activity line, moves to Needs yo
 
 **Permission prompts.** Every prompt Claude Code would show in its dialog shows under Needs you with the dialog's choices: *Allow*, *Yes, and don't ask again for …*, *Edit command*, and *Deny* with a note on what to do instead. The desk holds a prompt for up to 24 hours. If Claude Code's own dialog holds it (the desk restarted while it waited, for example), the desk reads the waiting step from the transcript and still offers Allow and Deny: answering stops the session and resumes it with your answer.
 
+## Voice
+
+Talk to your sessions while you watch the cards. Click **Talk** on Home, next to New session:
+
+- "What's going on?" gets a two-sentence update across every session.
+- "Let's go through them one by one": the card it is talking about is highlighted and opened.
+- When a session finishes or needs a decision, it tells you out loud; answer by voice and the answer goes to that session.
+- "Allow it", "tell the pricing one to keep monthly as default", "start a session in RankHive to fix the footer links".
+
+An orb at the bottom of Home shows it listening, thinking and speaking; click it (or press Space) to mute, Esc ends. It needs an OpenAI key. Put it in `.env.local` at the top of the repo (ignored by git; the desk server reads it when `npm run desk` starts it):
+
+```bash
+OPENAI_API_KEY=sk-...
+# optional
+DESK_VOICE_MODEL=gpt-realtime-2.1-mini
+DESK_VOICE_BUDGET_USD=20
+```
+
+`gpt-realtime-2.1-mini` costs about a third of the default `gpt-realtime-2.1`. Voice stops at a spending limit, $20 by default: the desk adds up the cost of every answer in `data/voice-usage.jsonl`, hangs up when the total reaches the limit, and refuses new conversations until you raise it. The page shows this conversation's cost, the total against the limit, and the time from when you stop talking to when it starts answering. `docs/voice.md` has the design and API.
+
+## Demo mode
+
+A desk full of made-up work, for trying voice mode or recording a demo. No real project is touched and no real Claude Code runs: a fake Claude Code (the one the tests use) plays scripted sessions in three dummy projects (Acme Store, Weather Widget, Marketing Site).
+
+```bash
+npm run desk:demo                 # the desk at http://127.0.0.1:4310 in demo mode
+npm run desk:demo -- --reset      # wipe the demo and start the show again
+DEMO_SPEED=2 npm run desk:demo    # everything twice as fast
+```
+
+Over about four minutes, sessions start one by one and work through their tasks live: one asks where the Apple Pay button goes, one asks to run `npm run db:migrate`, one finishes with a pull request, one asks which pricing headline to use, one stops on an API error, and a new one starts after two and a half minutes. Answer, allow or message them from the desk or by voice and they carry on and finish. A session you start yourself in a demo project plays a short generic script. The terminal prints what happens when, and each change as it happens.
+
+It uses its own folders, `data-demo/` and `demo-projects/` (both ignored by git), never `data/`. Stop the normal desk first: demo mode uses the same ports and the same web app folder. Ctrl+C stops the demo and its fake sessions; without `--reset`, the next run opens the same desk and does not replay the show. Voice keeps its own spending total in `data-demo/voice-usage.jsonl` (kept across `--reset`). The scripts are in `desk/demo/scenarios.mjs`.
+
 ## Where things live
 
 ```text
@@ -50,7 +84,8 @@ agent-desk/
     agent/settings.json hooks and permissions for every session (the desk copies it per session)
     server/             the desk server (Node + TypeScript, run with tsx)
     web/                the Next.js app
-    scripts/            npm run desk, desk:setup, desk:seed, desk:backup
+    scripts/            npm run desk, desk:setup, desk:seed, desk:backup, desk:demo
+    demo/               demo mode's dummy projects and session scripts
   docs/
     native-mapping.md   how each concept is stored in Native, with real example records
     build-log.md        what each milestone built and the checks that prove it
@@ -61,6 +96,7 @@ agent-desk/
   vendor/native/        the engine, cloned by desk:setup (not committed)
   data/                 native.db, shots/, backups/, per-session settings (not committed)
   projects/             your projects, each its own git repo (not committed)
+  data-demo/, demo-projects/   demo mode's own data and dummy projects (not committed)
 ```
 
 ## Settings (`desk/desk.config.json`)
@@ -102,6 +138,6 @@ Also useful while working on the desk:
 
 ## How it fits together
 
-The web app talks only to the desk server. The desk server is the only process that opens the database: it owns the Native engine (`mcp-stdio`, one writer per database file, enforced with a pid lock in `data/`), starts a session host per session (a small detached process that drives Claude Code through the Agent SDK and outlives desk restarts), runs `claude` subcommands for MCP servers, plugins and sign-in, serves the eight desk tools to sessions over MCP at a per-session address, and receives their hooks. Sessions never see Native's own tools. Anything that must outlive a session is a Native record; live state (the activity line, whether the CLI says a session is working) comes from Claude Code and is never stored.
+The web app talks only to the desk server, with one exception: in voice mode the browser streams audio to OpenAI directly, with a short-lived key the desk server makes (`docs/voice.md`). The desk server is the only process that opens the database: it owns the Native engine (`mcp-stdio`, one writer per database file, enforced with a pid lock in `data/`), starts a session host per session (a small detached process that drives Claude Code through the Agent SDK and outlives desk restarts), runs `claude` subcommands for MCP servers, plugins and sign-in, serves the eight desk tools to sessions over MCP at a per-session address, and receives their hooks. Sessions never see Native's own tools. Anything that must outlive a session is a Native record; live state (the activity line, whether the CLI says a session is working) comes from Claude Code and is never stored.
 
 The engine is AGPL-3.0-only and runs unmodified as a separate process. Get proper advice before distributing anything built on it.

@@ -10,14 +10,18 @@
  *   ask-user   asks two questions with AskUserQuestion, then finishes with the answers
  *   plan       waits for plan approval (ExitPlanMode), then works in the mode picked
  *
+ * Demo scenarios (`npm run desk:demo`): a "[demo:<name>]" tag, or in demo mode
+ * (FAKE_CLAUDE_DEFAULT=demo) any prompt, plays a script from desk/demo/scenarios.mjs.
+ *
  * Slash commands: /compact, /context, /cost, /usage, /clear, /model x, /mcp,
  * /theme (not available), skills and anything else go to the "model".
  * State: $FAKE_CLAUDE_DIR/sdk-sessions.json and <short id>.transcript.jsonl.
  */
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { isDemoMode, listFiles, pickDemo, playFirstTurn, playFollowUp } from "../../demo/player.mjs";
 
 const COMMANDS = [
   { name: "compact", description: "Clear conversation history but keep a summary in context", argumentHint: "<optional custom summarization instructions>", builtin: true },
@@ -40,6 +44,20 @@ const MODELS = [
   { value: "fake-haiku", displayName: "Fake Haiku", description: "The quick one" },
 ];
 
+// In demo mode it looks like an ordinary Claude Code: no "fake" in what the desk shows.
+const DEMO = isDemoMode();
+const ID = DEMO
+  ? {
+      version: "2.1.332",
+      model: "sonnet",
+      commands: COMMANDS.filter((c) => c.builtin),
+      models: [MODELS[0], { value: "opus", displayName: "Opus", description: "For complex work" }, { value: "sonnet", displayName: "Sonnet", description: "For everyday tasks" }, { value: "haiku", displayName: "Haiku", description: "Fastest for quick answers" }],
+      account: { email: "dev@acme.example", subscriptionType: "max" },
+      skills: [],
+      plugins: [],
+    }
+  : { version: "2.1.332-fake", model: "fake-sonnet", commands: COMMANDS, models: MODELS, account: { email: "fake@example.com", subscriptionType: "fake" }, skills: ["fake-skill"], plugins: [{ name: "fakeplug", path: "/tmp/fakeplug" }] };
+
 const INTERRUPT = new Error("interrupted");
 
 export async function runSdk(args, { DIR, log }) {
@@ -52,7 +70,7 @@ export async function runSdk(args, { DIR, log }) {
   const resumeId = opt("--resume");
   let sessionId = resumeId ?? opt("--session-id") ?? randomUUID();
   let mode = opt("--permission-mode") ?? "default";
-  let model = opt("--model") ?? "fake-sonnet";
+  let model = opt("--model") ?? ID.model;
   const settingsPath = opt("--settings");
   const mcpConfig = JSON.parse(opt("--mcp-config") ?? "{}");
   const cwd = process.cwd();
@@ -68,7 +86,10 @@ export async function runSdk(args, { DIR, log }) {
     const all = existsSync(recFile) ? JSON.parse(readFileSync(recFile, "utf8")) : {};
     const cur = all[sessionId] ?? { sessionId, cwd, prompts: [], starts: 0 };
     all[sessionId] = { ...cur, ...patch(cur) };
-    writeFileSync(recFile, JSON.stringify(all, null, 2));
+    // Several sessions share this file: replace it whole, so none reads it half written.
+    const tmp = `${recFile}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(all, null, 2));
+    renameSync(tmp, recFile);
     return all[sessionId];
   };
   const record = rec((r) => ({
@@ -131,7 +152,7 @@ export async function runSdk(args, { DIR, log }) {
     switch (req.subtype) {
       case "initialize":
         rec(() => ({ appendSystemPrompt: (req.appendSystemPrompt ?? "").slice(0, 80) }));
-        return respond(id, { commands: COMMANDS, agents: [], output_style: "default", available_output_styles: ["default"], models: MODELS, account: { email: "fake@example.com", subscriptionType: "fake" } });
+        return respond(id, { commands: ID.commands, agents: [], output_style: "default", available_output_styles: ["default"], models: ID.models, account: ID.account });
       case "interrupt":
         interrupted = true;
         note({ interrupted: true });
@@ -143,7 +164,7 @@ export async function runSdk(args, { DIR, log }) {
         respond(id, { mode });
         return out({ type: "system", subtype: "status", status: null, permissionMode: mode, ...base() });
       case "set_model":
-        model = req.model ?? "fake-sonnet";
+        model = req.model ?? ID.model;
         rec(() => ({ model }));
         note({ modelSet: model });
         return respond(id, {});
@@ -273,12 +294,54 @@ export async function runSdk(args, { DIR, log }) {
     done("ok");
     await hook("PostToolUse", { tool_name: "Bash", tool_input: { command, description: command }, tool_response: { stdout: "ok" } });
   };
+  // ---------------------------------------------------------------- demo scenarios (desk/demo)
+  let demo = null;
+  const demoFile = () => join(DIR, `${sessionId}.demo.json`);
+  /** A tool call that needs no permission: shown in the Console, reported with PostToolUse. */
+  const demoCall = async (name, input, result, response) => {
+    if (interrupted) throw INTERRUPT;
+    toolCall(name, input)(result);
+    return hook("PostToolUse", { tool_name: name, tool_input: input, tool_response: response ?? { stdout: result } });
+  };
+  const demoWrite = async (name, file, text, append) => {
+    const path = join(cwd, file);
+    mkdirSync(dirname(path), { recursive: true });
+    if (append) appendFileSync(path, text);
+    else writeFileSync(path, text);
+    const input = append ? { file_path: path, old_string: "", new_string: text } : { file_path: path, content: text };
+    return demoCall(name, input, `The file ${path} has been ${append ? "updated" : "created"}.`, { filePath: path });
+  };
+  const demoIo = {
+    say,
+    pause,
+    tool,
+    read: (file) => {
+      const path = join(cwd, file);
+      return demoCall("Read", { file_path: path }, existsSync(path) ? readFileSync(path, "utf8").slice(0, 600) : "", { type: "text" });
+    },
+    grep: (pattern) => demoCall("Grep", { pattern }, "Found 3 files"),
+    bash: (command, description) => demoCall("Bash", { command, description }, "ok"),
+    edit: (file, add) => demoWrite("Edit", file, add, true),
+    write: (file, content) => demoWrite("Write", file, content, false),
+    permission: async (toolName, input, suggestions) => {
+      const r = await canUse(toolName, input, suggestions);
+      if (r.behavior === "allow") await hook("PostToolUse", { tool_name: toolName, tool_input: r.updatedInput ?? input, tool_response: { stdout: "ok" } });
+      return r;
+    },
+    memo: {
+      get: () => (existsSync(demoFile()) ? JSON.parse(readFileSync(demoFile(), "utf8")) : {}),
+      set: (patch) => writeFileSync(demoFile(), JSON.stringify({ ...demoIo.memo.get(), ...patch })),
+    },
+    files: () => listFiles(cwd),
+  };
+
   const stop = async () => {
     for (let i = 0; i < 3; i++) {
       const r = await hook("Stop", { stop_hook_active: i > 0, last_assistant_message: "done" });
       if (r.decision !== "block") return;
       note({ gate: r.reason });
-      if (/without reporting/.test(r.reason)) await tool("desk_finish", { summary: "Finished after the desk reminded me to report.", tests: "none" });
+      if (demo && /Message from the person/.test(r.reason)) await playFollowUp(demo, r.reason, demoIo);
+      else if (/without reporting/.test(r.reason)) await tool("desk_finish", { summary: "Finished after the desk reminded me to report.", tests: "none" });
       else if (/Message from the person/.test(r.reason)) {
         await tool("desk_task", { task: "Follow up on the message", status: "started" });
         await tool("desk_task", { task: "Follow up on the message", status: "done", files: ["README.md"] });
@@ -288,6 +351,8 @@ export async function runSdk(args, { DIR, log }) {
   };
 
   async function scenario(text) {
+    demo = pickDemo(text, () => listFiles(cwd));
+    if (demo) return void (await playFirstTurn(demo, demoIo));
     const name = /\[scenario:([^\]]+)\]/.exec(text)?.[1] ?? "ask";
     say("I'll plan the work and report it to the desk.");
     await tool("desk_begin", {
@@ -365,6 +430,8 @@ export async function runSdk(args, { DIR, log }) {
 
   async function followUp(text) {
     note({ resumedWith: text });
+    demo ??= pickDemo(firstPrompt, () => listFiles(cwd));
+    if (demo) return void (await playFollowUp(demo, text, demoIo));
     const name = /\[scenario:([^\]]+)\]/.exec(firstPrompt ?? "")?.[1] ?? "ask";
     await pause(speed);
     if (name === "ask" && /answered your question/.test(text)) {
@@ -448,19 +515,20 @@ export async function runSdk(args, { DIR, log }) {
         permissionMode: mode,
         tools: ["Bash", "Edit", "Read", "AskUserQuestion", "ExitPlanMode"],
         mcp_servers: Object.keys(mcpConfig.mcpServers ?? {}).map((name) => ({ name, status: "connected" })),
-        slash_commands: COMMANDS.map((c) => c.name),
-        skills: ["fake-skill"],
-        plugins: [{ name: "fakeplug", path: "/tmp/fakeplug" }],
+        slash_commands: ID.commands.map((c) => c.name),
+        skills: ID.skills,
+        plugins: ID.plugins,
         agents: ["general-purpose"],
         output_style: "default",
         apiKeySource: "none",
-        claude_code_version: "2.1.332-fake",
+        claude_code_version: ID.version,
         ...base(),
       });
     }
     out({ type: "system", subtype: "session_state_changed", state: "running", ...base() });
     const started = Date.now();
     let subtype = "success";
+    let failure;
     try {
       if (text.startsWith("/")) await slash(text);
       else if (first) {
@@ -475,7 +543,8 @@ export async function runSdk(args, { DIR, log }) {
       }
     } catch (e) {
       subtype = "error_during_execution";
-      if (e !== INTERRUPT) log(short(), `turn failed: ${e?.stack ?? e}`);
+      if (e?.demoStop) failure = e.message;
+      else if (e !== INTERRUPT) log(short(), `turn failed: ${e?.stack ?? e}`);
       else note({ turnInterrupted: true });
     }
     out({
@@ -485,13 +554,13 @@ export async function runSdk(args, { DIR, log }) {
       duration_ms: Date.now() - started,
       duration_api_ms: 0,
       num_turns: 1,
-      result: subtype === "success" ? "done" : "Interrupted",
+      result: subtype === "success" ? "done" : (failure ?? "Interrupted"),
       stop_reason: null,
       total_cost_usd: 0.001,
       usage: {},
       modelUsage: {},
       permission_denials: [],
-      errors: subtype === "success" ? [] : ["Interrupted by the person"],
+      errors: subtype === "success" ? [] : [failure ?? "Interrupted by the person"],
       ...base(),
     });
     out({ type: "system", subtype: "session_state_changed", state: "idle", ...base() });
