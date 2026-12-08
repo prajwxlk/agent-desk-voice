@@ -12,10 +12,7 @@ if (!out) throw new Error("usage: node .pr-media/capture.mjs <outDir>");
 mkdirSync(out, { recursive: true });
 
 const BASE = process.env.DESK_URL ?? "http://127.0.0.1:4310";
-const routes = [
-  { name: "home", path: "/" },
-  { name: "voice", path: "/voice" },
-];
+const routes = [{ name: "home", path: "/" }];
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
